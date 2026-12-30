@@ -11,15 +11,25 @@ on:
     - cron: "0 6 * * *" # daily
   workflow_dispatch:
 
-permissions:
-  contents: write
-  pull-requests: write
+permissions: {}
 
+# Resolving dependencies can build source distributions, which runs code from
+# PyPI. So "bump" gets a read-only token, and only "pull-request", which never
+# runs pixi or package code, can push.
 jobs:
-  update:
+  bump:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      changed: ${{ steps.bump.outputs.changed }}
+      version: ${{ steps.bump.outputs.version }}
+      summary: ${{ steps.bump.outputs.summary }}
+      tracked: ${{ steps.lock.outputs.tracked }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Check for new releases and bump versions
         id: bump
@@ -43,28 +53,64 @@ jobs:
         if: steps.lock.outputs.tracked == 'true'
         run: pixi lock
 
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.bump.outputs.changed == 'true'
+        with:
+          name: bumped-files
+          path: |
+            pyproject.toml
+            pixi.lock
+          if-no-files-found: error
+          retention-days: 1
+
+  pull-request:
+    needs: bump
+    if: needs.bump.outputs.changed == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # Unpack outside the checkout, and copy only the expected files from it:
+      # the artifact comes from the job that ran third-party code.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: bumped-files
+          path: ${{ runner.temp }}/bumped-files
+
       # Commit to a fixed branch and open (or refresh) one pull request with
       # the gh CLI, which is preinstalled on GitHub runners. The repository
       # must allow GitHub Actions to create pull requests (Settings > Actions >
       # General > Workflow permissions).
       - name: Open or update the pull request
-        if: steps.bump.outputs.changed == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           BASE: ${{ github.ref_name }}
           BRANCH: update-dependencies
-          VERSION: ${{ steps.bump.outputs.version }}
-          SUMMARY: ${{ steps.bump.outputs.summary }}
-          LOCK_TRACKED: ${{ steps.lock.outputs.tracked }}
+          VERSION: ${{ needs.bump.outputs.version }}
+          SUMMARY: ${{ needs.bump.outputs.summary }}
+          LOCK_TRACKED: ${{ needs.bump.outputs.tracked }}
         run: |
+          files=(pyproject.toml)
+          if [ "$LOCK_TRACKED" = "true" ]; then
+            files+=(pixi.lock)
+          fi
+          for file in "${files[@]}"; do
+            source="$RUNNER_TEMP/bumped-files/$file"
+            if [ ! -f "$source" ] || [ -L "$source" ]; then
+              echo "::error::$file is missing from the artifact"
+              exit 1
+            fi
+            cp "$source" "$file"
+          done
+
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
           git switch -C "$BRANCH"
-          git add pyproject.toml
-          if [ "$LOCK_TRACKED" = "true" ]; then
-            git add pixi.lock
-          fi
+          git add "${files[@]}"
           if git diff --cached --quiet; then
             echo "Nothing to commit."
             exit 0
