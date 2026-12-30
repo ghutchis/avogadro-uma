@@ -1,7 +1,7 @@
 # Written by copier so that `copier update` can pull in later template
 # improvements. Do not edit by hand; commit it alongside the project.
 _commit: a8924a1
-_src_path: ./avogadro-energy-template
+_src_path: /Users/ghutchis/Devel/plugins/avogadro-energy-template
 author_email: geoff.hutchison@gmail.com
 author_name: Geoff Hutchison
 build_backend: hatchling

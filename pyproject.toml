@@ -5,11 +5,11 @@ description = "Energy models using Meta FAIR Chemistry UMA"
 authors = [{name = "Geoff Hutchison", email = "geoff.hutchison@gmail.com"}]
 license = "BSD-3-Clause"
 readme = "README.md"
-requires-python = ">=3.12"
+requires-python = ">=3.12,<3.14"
 # The "avogadro" wheel provides avogadro.energy, the binary protocol helper
 # this plugin builds on, so there is no copy of the protocol code to maintain
 # here. It brings numpy with it.
-dependencies = ["avogadro>=2.0", "ase>=3.23", "fairchem-core>=2.27.0", "huggingface-hub>=2.0"]
+dependencies = ["avogadro>=2.1.0", "ase>=3.26", "fairchem-core>=2.27.0", "huggingface-hub>=2.0"]
 
 # Avogadro runs a feature of this plugin as:
 #     pixi run avogadro-uma <identifier> --protocol binary-v1
@@ -32,6 +32,12 @@ packages = ["src/avogadro_uma"]
 [tool.pixi.workspace]
 channels = ["conda-forge"]
 platforms = ["osx-arm64", "linux-64", "win-64"]
+
+# Needed by fairchem-core's wheels. Newer pixi calls this deprecated, but older
+# releases cannot parse the replacement.
+[tool.pixi.system-requirements]
+macos = "14.0"
+libc = "2.28"
 
 [tool.pixi.dependencies]
 python = ">=3.12,<3.14"
@@ -73,7 +79,7 @@ track = ["avogadro", "fairchem-core"]
 # --- Avogadro --------------------------------------------------------------
 
 [tool.avogadro]
-minimum-avogadro-version = "2.0"
+minimum-avogadro-version = "2.1"
 
 # Each feature is an entry in an array of tables, keyed by feature type. The
 # other supported types are electrostatic-models, file-formats, input-generators
@@ -89,7 +95,7 @@ minimum-avogadro-version = "2.0"
 [[tool.avogadro.energy-models]]
 identifier = "UMA-OMol"
 model-name = "UMA (OMol25)"
-description = "Calculate UMA-OMol energies and gradients"
+description = "Meta FAIR UMA trained on OMol25 (wB97M-V/def2-TZVPD) for molecules, with charge and spin. Needs a one-time download."
 input-format = "cjson"
 protocol = "binary-v1"
 support.gradients = true
@@ -100,14 +106,26 @@ support.radicals = true
 support.batch = false
 support.hessians = false
 
-# A second energy model, for reference. Uncomment it, add a matching case to
-# __init__.py, and it will appear in the force field list alongside the first.
-#
-# [[tool.avogadro.energy-models]]
-# identifier = "UMA-OMol-Fast"
-# model-name = "UMA (OMol25) (fast)"
-# description = "A cheaper variant of UMA (OMol25)"
-# input-format = "cjson"
-# protocol = "binary-v1"
-# support.gradients = true
-# support.elements = "1-83"
+[[tool.avogadro.energy-models]]
+identifier = "UMA-OMat"
+model-name = "UMA (OMat24)"
+description = "Meta FAIR UMA trained on OMat24 (PBE/PBE+U) for inorganic crystals. Needs a one-time download."
+input-format = "cjson"
+protocol = "binary-v1"
+support.gradients = true
+support.elements = "1-83, 89-94"
+support.unit-cell = true
+support.ions = false
+support.radicals = false
+support.batch = false
+support.hessians = false
+
+[[tool.avogadro.menu-commands]]
+identifier = "download"
+# The molecule is not read, so none is sent.
+input-format = "None"
+user-options = "src/avogadro_uma/customization/download_options.json"
+menu = "Extensions"
+submenu = "UMA"
+item = "Set Up UMA Model…"
+menu-priorities = [ 100, 100 ]

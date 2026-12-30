@@ -7,32 +7,42 @@
 Avogadro calls this as:
     avogadro-uma <identifier> --protocol binary-v1 [--lang <locale>] [--debug]
 
-with the molecule bootstrap JSON on stdin as one compact line, followed by
-binary coordinate frames for as long as the model stays loaded.
+for an energy model, with the molecule bootstrap JSON on stdin as one compact
+line followed by binary coordinate frames, and as `avogadro-uma download` for
+the menu command.
 """
 
 import argparse
+import os
 
 from . import _stdio
 
 
 def setup():
-    """Prepare the model so the first energy evaluation is not the slow one.
+    """Download the weights if a Hugging Face login already exists.
 
-    Avogadro runs this once after installing the plugin, with the output shown
-    to the user, so this is where model weights get downloaded. Anything
-    printed here is progress reporting, not protocol traffic.
+    Avogadro runs this once after installing the plugin and shows the output.
+    A missing token or approval is expected, so this never fails.
     """
-    from ase.build import molecule
+    # Ignore an offline setting: setup is here to download.
+    os.environ.pop("HF_HUB_OFFLINE", None)
+    os.environ.pop("TRANSFORMERS_OFFLINE", None)
 
-    from .uma_omol import make_calculator
+    menu = "Extensions > UMA > Set Up UMA Model..."
+    try:
+        from . import weights
 
-    print("Preparing UMA (OMol25)...", flush=True)
-    atoms = molecule("H2O")
-    atoms.calc = make_calculator()
-    atoms.get_potential_energy()
-    print("UMA (OMol25) setup complete.")
-
+        if weights.is_cached():
+            print("The UMA model is already downloaded.")
+            return
+        print("Looking for a Hugging Face login...", flush=True)
+        weights.download()
+        print("The UMA model has been downloaded.")
+    except Exception as error:  # noqa: BLE001
+        message = f"{error}\nTo finish setting up, use {menu}"
+        # The output may be a console that cannot encode every character.
+        message = message.encode("ascii", "replace").decode("ascii")
+        print(f"The UMA model was not downloaded.\n{message}")
 
 
 def main():
@@ -46,13 +56,17 @@ def main():
     parser.add_argument("--protocol", nargs="?", default="binary-v1")
     args = parser.parse_args()
 
-    # Handlers are imported inside each branch so that a slow dependency is
-    # only loaded by the feature that actually needs it.
-    match args.feature:
-        case "UMA-OMol":
-            # Claim the protocol stream before importing the model, whose
-            # dependencies may print as they load.
-            protocol_out = _stdio.claim_stdout()
-            from .uma_omol import run
+    # Imports are delayed so each feature loads only what it needs.
+    if args.feature == "download":
+        from .download import run
 
-            run(protocol_out)
+        run()
+        return
+
+    # Claim the protocol stream before importing anything that may print.
+    protocol_out = _stdio.claim_stdout()
+    from ._uma_server import MODELS, run
+
+    if args.feature not in MODELS:
+        parser.error(f"unknown feature: {args.feature}")
+    run(args.feature, protocol_out)

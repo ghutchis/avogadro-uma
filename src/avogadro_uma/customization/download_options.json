@@ -1,0 +1,13 @@
+{
+  "About": {
+    "type": "text",
+    "order": 1,
+    "default": "UMA needs a one-time 2.3 GB download from Hugging Face. First request access at https://huggingface.co/facebook/UMA , then create a token at https://huggingface.co/settings/tokens . The token is used once for the download and is not saved. Leave it blank if you have already logged in with \"hf auth login\" or set HF_TOKEN."
+  },
+  "Hugging Face token": {
+    "type": "string",
+    "password": true,
+    "order": 2,
+    "default": ""
+  }
+}

@@ -8,13 +8,14 @@ printing to stdout on import and corrupting the frame stream.
 
 import io
 import json
+import os
 import struct
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import numpy as np
-import pytest
 
 from avogadro.energy import (
     FLAG_BATCH_MODE,
@@ -28,7 +29,7 @@ from avogadro.energy import (
 
 DATA = Path(__file__).parent / "data"
 
-IDENTIFIER = "UMA-OMol"
+IDENTIFIERS = ("UMA-OMol", "UMA-OMat")
 
 # Run the installed entry point the way Avogadro does, but without depending on
 # PATH: `python -c ...` leaves sys.argv[1:] as the arguments after the code.
@@ -59,18 +60,30 @@ NOISY_LAUNCH = [
 ]
 
 
-@pytest.fixture
-def water():
-    """The bootstrap JSON Avogadro would send for a water molecule."""
-    with (DATA / "water.json").open(encoding="utf-8") as handle:
+def load(name):
+    """The bootstrap JSON Avogadro would send for tests/data/<name>.json."""
+    with (DATA / f"{name}.json").open(encoding="utf-8") as handle:
         return json.load(handle)
 
 
-@pytest.fixture
-def copper():
-    """A periodic bootstrap JSON, image atoms and all."""
-    with (DATA / "copper.json").open(encoding="utf-8") as handle:
-        return json.load(handle)
+def offline_env(tmp_path):
+    """An environment with no weights, no token and nowhere to connect to."""
+    env = dict(os.environ)
+    for name in (
+        "HF_TOKEN",
+        "HUGGING_FACE_HUB_TOKEN",
+        "HF_TOKEN_PATH",
+        "HF_PROFILE",
+        "HF_OIDC_RESOURCE",
+        "HF_HUB_OFFLINE",
+        "AVO_PROGRESS_PROTOCOL",
+    ):
+        env.pop(name, None)
+    env["HF_HOME"] = str(tmp_path / "hf")
+    env["FAIRCHEM_CACHE_DIR"] = str(tmp_path / "fairchem")
+    # A backstop: nothing in these tests may reach Hugging Face.
+    env["HF_ENDPOINT"] = "http://127.0.0.1:9"
+    return env
 
 
 def image_mask(bootstrap):
@@ -101,12 +114,13 @@ def request_frame(coords, flags=0):
     return buffer.getvalue()
 
 
-def exchange(bootstrap, requests, identifier=IDENTIFIER, launch=None):
+def exchange(bootstrap, requests, identifier, launch=None, env=None):
     """Bootstrap the model, send every request, and decode the replies.
 
     `requests` is a list of (coords, flags) pairs. Returns a list of decoded
     responses; a response is a float for an energy, an (N, 3) array for a
-    gradient, and a tuple for a fused energy and gradient.
+    gradient, a tuple for a fused energy and gradient, and a ModelError for an
+    error frame. `exchange.stderr` and `exchange.seconds` describe the run.
     """
     atom_count = len(bootstrap["cjson"]["atoms"]["elements"]["number"])
 
@@ -114,14 +128,18 @@ def exchange(bootstrap, requests, identifier=IDENTIFIER, launch=None):
     for coords, flags in requests:
         stdin += request_frame(coords, flags)
 
+    started = time.monotonic()
     process = subprocess.run(
         (launch or _LAUNCH) + [identifier, "--protocol", "binary-v1"],
         input=stdin,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
-        timeout=300,
+        env=env,
+        timeout=600,
     )
-    assert process.returncode == 0, process.stderr.decode("utf-8", "replace")
+    exchange.seconds = time.monotonic() - started
+    exchange.stderr = process.stderr.decode("utf-8", "replace")
+    assert process.returncode == 0, exchange.stderr
 
     stream = io.BytesIO(process.stdout)
     responses = [
@@ -141,17 +159,18 @@ def exchange(bootstrap, requests, identifier=IDENTIFIER, launch=None):
         + repr(trailing[:200])
     )
 
-    exchange.stderr = process.stderr.decode("utf-8", "replace")
     return responses
+
+
+class ModelError(str):
+    """The message of an error frame."""
 
 
 def _decode(frame, atom_count, request_flags):
     assert frame is not None, "the model closed the stream early"
 
     if frame.flags & FLAG_RESPONSE_ERROR:
-        raise AssertionError(
-            "model reported: " + frame.payload.decode("utf-8", "replace")
-        )
+        return ModelError(frame.payload.decode("utf-8", "replace"))
 
     if request_flags & FLAG_REQUEST_HESSIAN:
         dim = 3 * atom_count

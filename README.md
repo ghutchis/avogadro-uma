@@ -1,15 +1,65 @@
 # avogadro-uma
 
-Energy models using Meta FAIR Chemistry UMA
+Energies and geometry optimization in [Avogadro](https://two.avogadro.cc/) with
+UMA, the Universal Model for Atoms from Meta's FAIR Chemistry team.
 
 ## Models
 
-| Kind | Name | Notes |
-| --- | --- | --- |
-| Energy | UMA (OMol25) | Calculate UMA-OMol energies and gradients |
+| Force field name | Trained on | For | Elements | Charge and spin |
+| --- | --- | --- | --- | --- |
+| UMA (OMol25) | OMol25, ωB97M-V/def2-TZVPD | molecules | 1–83 | yes |
+| UMA (OMat24) | OMat24, PBE/PBE+U | inorganic crystals | 1–83, 89–94 | no (neutral only) |
 
-`UMA (OMol25)` appears in Avogadro's force field list, and is offered for
-molecules built from elements 1-83, with a unit cell, ions allowed, radicals allowed.
+Both use the same file, the `uma-s-1p2p1` checkpoint.
+
+## Installing
+
+In Avogadro, choose **Extensions → Plugin Manager → Install from directory**
+and select this folder.
+
+## Getting access to the model
+
+The plugin does not include the model weights. Meta distributes them through
+Hugging Face and asks each user to accept the license first. You only do this
+once:
+
+1. Create a Hugging Face account, open
+   <https://huggingface.co/facebook/UMA>, accept the license and request
+   access. Wait until the request is approved.
+2. Create a token at <https://huggingface.co/settings/tokens>. A "Read" token
+   works. A fine-grained token also needs the permission "Read access to
+   contents of all public gated repos you can access".
+3. In Avogadro, choose **Extensions → UMA → Set Up UMA Model…**, paste the
+   token, and wait for the 2.3 GB download.
+
+The token is used for that download only and is not saved. If you have already
+logged in with `hf auth login`, or set `HF_TOKEN`, leave the field blank. In
+that case the download may already have happened when the plugin was
+installed.
+
+After the download, calculations run offline. The files are kept in
+`~/.cache/fairchem`, or in `FAIRCHEM_CACHE_DIR` if you set it.
+
+According to Meta, access to the weights is not available in China, Russia,
+Belarus or comprehensively sanctioned jurisdictions.
+
+## Requirements
+
+- macOS 14 or newer on Apple silicon, Linux x86_64 with glibc 2.28 or newer,
+  or Windows. Only macOS has been tested.
+- A CUDA GPU is used if there is one; otherwise the CPU.
+
+Loading the model takes 5 to 15 seconds, longest the first time. Avogadro 2.1.0
+waits only 5 seconds for a model to reply, so the first calculation may fail
+there.
+
+## Licenses
+
+- This plugin: BSD 3-Clause (see [LICENSE](LICENSE)).
+- [fairchem-core](https://github.com/facebookresearch/fairchem): MIT.
+- UMA weights: FAIR Chemistry License v1 and its Acceptable Use Policy, shown
+  on the [model page](https://huggingface.co/facebook/UMA). The weights are not
+  distributed here.
 
 ## Development
 
@@ -19,77 +69,15 @@ pixi run setup
 pixi run test
 ```
 
-Avogadro starts the model once, as
-`pixi run avogadro-uma UMA-OMol --protocol binary-v1`, sends
-one line of bootstrap JSON, and then exchanges binary frames with it for as
-long as the model stays selected. The loop ends when Avogadro closes stdin.
+- `_uma_server.py` — the energy models, over the `binary-v1` protocol. stdout
+  carries only protocol frames.
+- `weights.py` — finding and downloading the weights; it must not import torch
+  or fairchem.
+- `download.py` — the menu command; stdout carries only progress lines and one
+  JSON result.
 
-That single long-running process is the thing to keep in mind while editing
-`src/avogadro_uma/uma_omol.py`:
+The model tests are skipped if the weights are not downloaded. No test
+downloads them. `python scripts/check_in_avogadro.py --app
+/path/to/Avogadro2.app` checks the installed plugin inside Avogadro.
 
-- **stdout is the protocol.** The entry point hands the real stdout to
-  `EnergyServer` and points file descriptor 1 at stderr (`_stdio.py`) before
-  importing the model, so a `print()` or a dependency that greets you on
-  import, even from C code, lands on stderr instead of corrupting the stream.
-  Still write your own diagnostics to `sys.stderr`; `--debug` is there for this.
-- **Return the gradient, not the force.** Avogadro wants dE/dx in
-  kJ/mol/Angstrom. ASE and most ML potentials give forces, which are its
-  negative.
-- **Units are kJ/mol and Angstrom.** Hartree, eV and kcal/mol all need
-  converting.
-- **Answer every request.** On failure send `request.send_error(...)` rather
-  than raising, so the process survives to answer the next one.
-
-`pixi run test` drives the real protocol against the real entry point in a
-subprocess. It checks the analytic gradient against finite differences of the
-energy, which is what catches a sign or unit error before Avogadro does, and it
-asserts that stdout carries protocol frames and nothing else, including when
-something writes to stdout at startup. Note that a `print()` can pass a casual manual test and still be a
-bug: Python block-buffers text stdout into a pipe, so the output often appears
-harmlessly at exit right up until some flush lands it between two frames.
-
-### Checking it in Avogadro
-
-With the plugin installed in Avogadro (Manage Plugins > Install from
-Directory...), run the model in the real application:
-
-```bash
-python scripts/check_in_avogadro.py --app /path/to/Avogadro2.app
-```
-
-It starts a fresh Avogadro for each model in `pyproject.toml` and checks, over
-JSON-RPC, that the model is offered, that the first (cold start) and second
-energy are finite, that a short optimization lowers the energy, and that the
-`support.unit-cell` and `support.ions` promises hold. Needs Python 3.11 or
-newer. If the first call fails on a released Avogadro, that build may not wait
-long enough for a slow-starting model; development builds wait up to 60 s.
-
-### Replacing the model
-
-Only the top half of `src/avogadro_uma/uma_omol.py` is meant to
-change:
-
-1. `_prepare()` — build the calculator and anything else that survives across
-   requests.
-2. `_energy()` and `_energy_and_gradient()` — the calculation itself.
-3. Update `support.elements` and the other `support.*` keys in
-   `pyproject.toml` to match what the new model actually handles. Avogadro
-   treats them as promises and will offer the model wherever they say it works.
-
-### Adding a model
-
-1. Add a `[[tool.avogadro.energy-models]]` block to `pyproject.toml` with a new
-   `identifier`.
-2. Add a matching `case` to `src/avogadro_uma/__init__.py`.
-3. Write it in its own module, importing it inside that `case` so its
-   dependencies load only when it is used.
-
-## Installing
-
-In Avogadro: **Extensions → Plugin Manager → Install from directory**, and
-choose this folder.
-
-## Suggestions
-
-Please file suggestions and bugs at
-<https://github.com/ghutchis/avogadro-uma/issues>.
+Please report bugs at <https://github.com/ghutchis/avogadro-uma/issues>.
